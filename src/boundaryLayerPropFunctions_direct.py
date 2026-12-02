@@ -50,7 +50,7 @@ def densityFromTemperature(T_Tw):
 
 
 
-def viscosityFromTemperature(T_Tw,Tw,flagViscTemp):
+def viscosityFromTemperature(T_Tw,Tw,flagViscTemp,powerLawExponent=2/3):
     
     """
     Compute dynamic viscosity profile mu/muw using the temperature profile T/Tw\n
@@ -120,9 +120,8 @@ def viscosityFromTemperature(T_Tw,Tw,flagViscTemp):
         #since power law only relies on the normalized temperature profile
         #we do not need dimensional temperature values
 
-        #power law exponent
-        #n = 3/4
-        n = 2/3
+        #power law exponent (default 2/3, selectable through powerLawExponent)
+        n = powerLawExponent
         #coompute normalized dynamic viscosity profile
         mu_muw = np.power(T_Tw, n)
 
@@ -134,7 +133,7 @@ def viscosityFromTemperature(T_Tw,Tw,flagViscTemp):
 
 
 
-def skinFrictionIncompressible(ReThetaHat,flagIncCf):
+def skinFrictionIncompressible(ReThetaHat,flagIncCf,kappaCF=0.384,CCF=4.127):
 
     """
     Compute the skin-friction coefficient for an incompressible boundary layer using Reynolds number\n
@@ -167,6 +166,10 @@ def skinFrictionIncompressible(ReThetaHat,flagIncCf):
         #Smits
         cfHat = 0.024*ReThetaHat**(-0.25)
     
+    elif flagIncCf == 4:
+        #Coles-Fernholz, cfHat = 2/((1/kappaCF) ln ReThetaHat + CCF)^2 (default constants of Nagib et al. 2007)
+        cfHat = 2/((1/kappaCF)*np.log(ReThetaHat) + CCF)**2
+    
     else:
         #if the flag value is out of bounds, return an error message and exit program execution
         sys.exit('Invalid choice for incompressible skin friction relation -\
@@ -176,7 +179,7 @@ def skinFrictionIncompressible(ReThetaHat,flagIncCf):
 
 
 
-def temperatureFromVelocity(U_Ue,Tw_Te,Tr_Te,flagTempVelocity):
+def temperatureFromVelocity(U_Ue,Tw_Te,Tr_Te,flagTempVelocity,sPr=0.792):
     
     """
     Compute the temperature profile T/Tw using the velocity profile U/Ue\n
@@ -208,7 +211,7 @@ def temperatureFromVelocity(U_Ue,Tw_Te,Tr_Te,flagTempVelocity):
     if flagTempVelocity == 1:
         #Zhang's T-u relation
         #Reference: https://doi.org/10.1017/jfm.2013.620
-        sPr = 0.792
+        #sPr: Reynolds analogy factor times Prandtl number (default 0.792)
         for i in range(0, len(U_Ue)):
             f = (1 - sPr) * U_Ue[i] ** 2 + sPr * U_Ue[i]
             T_Tw[i] = 1 + (Tr_Tw - 1) * f + (Te_Tw - Tr_Tw) * U_Ue[i] ** 2
@@ -829,7 +832,7 @@ def wakeParameterFromReTheta(ReTheta):
 
 
 
-def wakeParameterCalibration(yHatPlus,uHatPlus,flagIncCf):
+def wakeParameterCalibration(yHatPlus,uHatPlus,flagIncCf,kappaCF=0.384,CCF=4.127):
 
     """
     Function used for calibration of wake parameter against an incompressible skin-friction relation\n 
@@ -871,7 +874,7 @@ def wakeParameterCalibration(yHatPlus,uHatPlus,flagIncCf):
     ReThetaHat = deltaHatPlus*uHatPlusInf*thetaDeltaHat
 
     #compute cf using empirical curve-fits
-    cfHatReTheta = skinFrictionIncompressible(ReThetaHat, flagIncCf)
+    cfHatReTheta = skinFrictionIncompressible(ReThetaHat, flagIncCf, kappaCF, CCF)
 
     #compute cf using the modeled velocity profile
     cfHatModeled = 2/(uHatPlusInf**2)
@@ -880,6 +883,21 @@ def wakeParameterCalibration(yHatPlus,uHatPlus,flagIncCf):
     misfitValue = cfHatModeled - cfHatReTheta
 
     return misfitValue
+
+
+
+def dampingConstantFromIntercept(kappa,B):
+
+    """
+    Damping constant A+ for which the inner-layer profile dU+/dy+ = 1/(1 + kappa y+ (1 - exp(-y+/A+))^2)
+    has the log-law intercept B, i.e. U+ - ln(y+)/kappa -> B for y+ -> infinity\n
+    """
+    from scipy.optimize import brentq
+    yp = np.r_[0.0, np.geomspace(1e-5, 1e5, 300000)]
+    def intercept(A):
+        U = integrate.cumulative_trapezoid(1.0/(1.0 + kappa*yp*(1.0 - np.exp(-yp/A))**2), yp, initial=0.0)
+        return U[-1] - np.log(yp[-1])/kappa
+    return brentq(lambda A: intercept(A) - B, 1.0, 60.0, xtol=1e-10)
 
 
 
@@ -913,6 +931,12 @@ def boundaryLayerProperties(M,ReDelta2,Tw_Te,Te,N,**kwargs):
     calibrateWakePar: flag for choosing if the wake parameter should be calibrated, Optional\n
     gridStretchPar: grid stretching parameter\n
     underRelaxFactor: factor for under relaxing the speed of an iterative process\n
+    kappa, Aplus: Von Karman and damping constants (defaults 0.41, 17), Optional\n
+    logLawIntercept: log-law intercept B; A+ is then fitted to it for the given kappa (exclusive with Aplus), Optional\n
+    recoveryFactor, gamma, Pr: recovery factor, ratio of specific heats, Prandtl number (defaults 0.896, 1.4, 0.7), Optional\n
+    sPr: s*Pr of the Zhang temperature-velocity relation (default 0.792), Optional\n
+    powerLawExponent: exponent of the power-law viscosity relation, flagViscTemp = 4 (default 2/3), Optional\n
+    kappaCF, CCF: constants of the Coles-Fernholz relation, flagIncCf = 4 (defaults 0.384, 4.127), Optional\n
     
     Output results
     --------------
@@ -942,6 +966,13 @@ def boundaryLayerProperties(M,ReDelta2,Tw_Te,Te,N,**kwargs):
     Aplus = 17
     #set default Von Karman constant
     kappa = 0.41
+    #s*Pr of the Zhang temperature-velocity relation
+    sPr = 0.792
+    #exponent of the power-law viscosity relation (flagViscTemp = 4)
+    powerLawExponent = 2/3
+    #constants of the Coles-Fernholz friction relation (flagIncCf = 4)
+    kappaCF = 0.384
+    CCF = 4.127
 
     #compute wall temperature
     Tw = Tw_Te*Te 
@@ -950,7 +981,7 @@ def boundaryLayerProperties(M,ReDelta2,Tw_Te,Te,N,**kwargs):
     dictionary_ViscTemp = {}
     dictionary_ViscTemp[1] = "Keyes"; dictionary_ViscTemp[2] = "Sutherland"; dictionary_ViscTemp[3] = "CoolProp"; dictionary_ViscTemp[4] = "Power-Law"
     dictionary_IncCf = {}
-    dictionary_IncCf[1] = "Karman-Schoenherr"; dictionary_IncCf[2] = "Blasius"; dictionary_IncCf[3] = "Smits"
+    dictionary_IncCf[1] = "Karman-Schoenherr"; dictionary_IncCf[2] = "Blasius"; dictionary_IncCf[3] = "Smits"; dictionary_IncCf[4] = "Coles-Fernholz"
     dictionary_TempVel = {}
     dictionary_TempVel[1] = "Zhang"; dictionary_TempVel[2] = "Walz"
     dictionary_VelTrans = {}
@@ -988,9 +1019,27 @@ def boundaryLayerProperties(M,ReDelta2,Tw_Te,Te,N,**kwargs):
         calibrateWakePar      = kwargs.get('calibrateWakePar',calibrateWakePar)
         
         gridStretchPar   = kwargs.get('gridStretchPar',gridStretchPar)
-        underRelaxFactor = kwargs.get('underRelaxFactor',underRelaxFactor)    
+        underRelaxFactor = kwargs.get('underRelaxFactor',underRelaxFactor)
 
-    print('Von Karman constant k = '+str(kappa))
+        #optional model constants (defaults above): Von Karman constant, damping constant, recovery factor,
+        #ratio of specific heats, Prandtl number, s*Pr of the Zhang relation, power-law viscosity exponent,
+        #constants of the Coles-Fernholz relation (flagIncCf = 4)
+        kappa            = kwargs.get('kappa',kappa)
+        Aplus            = kwargs.get('Aplus',Aplus)
+        r                = kwargs.get('recoveryFactor',r)
+        gamma            = kwargs.get('gamma',gamma)
+        Pr               = kwargs.get('Pr',Pr)
+        sPr              = kwargs.get('sPr',sPr)
+        powerLawExponent = kwargs.get('powerLawExponent',powerLawExponent)
+        kappaCF          = kwargs.get('kappaCF',kappaCF)
+        CCF              = kwargs.get('CCF',CCF)
+        #log-law intercept B: if given, the damping constant is fitted to it for the chosen kappa
+        if kwargs.get('logLawIntercept') is not None:
+            if 'Aplus' in kwargs:
+                sys.exit('Give either Aplus or logLawIntercept, not both')
+            Aplus = dampingConstantFromIntercept(kappa, kwargs['logLawIntercept'])
+
+    print('Von Karman constant k = '+str(kappa)+', damping constant A+ = '+str(Aplus)+', recovery factor r = '+str(r))
 
     print('Modeling choice for viscosity-temperature relation: ' + dictionary_ViscTemp[flagViscTemp])
     print('Modeling choice for friction: '                       + dictionary_IncCf[flagIncCf])
@@ -1021,7 +1070,7 @@ def boundaryLayerProperties(M,ReDelta2,Tw_Te,Te,N,**kwargs):
 
     #compute dynamic viscosity ratio mue/muw
     #viscosityFromTemperature normalizes by its first entry, so the wall (T/Tw = 1) must come first
-    mue_muw = viscosityFromTemperature(np.array([1, 1/Tw_Te]),Tw,flagViscTemp)[1]
+    mue_muw = viscosityFromTemperature(np.array([1, 1/Tw_Te]),Tw,flagViscTemp,powerLawExponent)[1]
 
     #compute the freestream to wall density ratio
     rhoe_rhow = densityFromTemperature(1/Tw_Te)
@@ -1046,7 +1095,7 @@ def boundaryLayerProperties(M,ReDelta2,Tw_Te,Te,N,**kwargs):
     
     #compute density and viscosity profiles
     rho_rhow = densityFromTemperature(T_Tw)
-    mu_muw = viscosityFromTemperature(T_Tw,Tw,flagViscTemp)
+    mu_muw = viscosityFromTemperature(T_Tw,Tw,flagViscTemp,powerLawExponent)
 
     #initialize error variable and iteration counter
     errorTemperatureProfile = 1
@@ -1090,7 +1139,7 @@ def boundaryLayerProperties(M,ReDelta2,Tw_Te,Te,N,**kwargs):
             T_TwOld = np.copy(T_Tw)
 
             #update the temperature profile
-            T_Tw = temperatureFromVelocity(U_Ue, Tw_Te, Tr_Te, flagTempVelocity)
+            T_Tw = temperatureFromVelocity(U_Ue, Tw_Te, Tr_Te, flagTempVelocity, sPr)
 
             #under relax the updation of the temperature profile
             T_Tw = (1-underRelaxFactor)*T_TwOld + underRelaxFactor*T_Tw
@@ -1104,7 +1153,7 @@ def boundaryLayerProperties(M,ReDelta2,Tw_Te,Te,N,**kwargs):
             rho_rhoe = rho_rhow/rhoe_rhow
 
             #update the viscosity profile    
-            mu_muw = viscosityFromTemperature(T_Tw,Tw,flagViscTemp)
+            mu_muw = viscosityFromTemperature(T_Tw,Tw,flagViscTemp,powerLawExponent)
 
             #compute the boundary layer thickness ratio theta/delta
             thetaDeltaVal = thetaDelta(eta, rho_rhoe, U_Ue)
@@ -1156,7 +1205,7 @@ def boundaryLayerProperties(M,ReDelta2,Tw_Te,Te,N,**kwargs):
  
             #compute the cf-misfit in the current iteration
             misfitValue[iterationTemperatureProfile] = \
-                    wakeParameterCalibration(yHatPlus,uHatPlus,flagIncCf)
+                    wakeParameterCalibration(yHatPlus,uHatPlus,flagIncCf,kappaCF,CCF)
 
             #perform a root finding iteration based on the misfit
 
